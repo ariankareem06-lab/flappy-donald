@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Flappy Donald</title>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+    * { margin:0; padding:0; box-sizing:border-box; }
+    body {
+      background: #4ec0ca;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+      font-family: 'Press Start 2P', monospace;
+      overflow: hidden;
+    }
+    #game-wrapper {
+      position: relative;
+      width: 360px;
+      height: 640px;
+    }
+    canvas {
+      display: block;
+      border: 3px solid #5a3e1b;
+      box-shadow: 4px 4px 0 #5a3e1b, 8px 8px 0 rgba(0,0,0,0.3);
+    }
+    #overlay {
+      position: absolute;
+      top: 0; left: 0;
+      width: 100%; height: 100%;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      background: rgba(0,0,0,0.45);
+      text-align: center;
+      padding: 20px;
+      gap: 14px;
+    }
+    #overlay.hidden { display: none; }
+    #overlay-box {
+      background: #f5e6c8;
+      border: 4px solid #5a3e1b;
+      box-shadow: 4px 4px 0 #5a3e1b;
+      padding: 24px 30px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+      min-width: 260px;
+    }
+    #overlay h1 {
+      font-size: 16px;
+      color: #c0392b;
+      text-shadow: 2px 2px 0 #7b0000;
+      line-height: 1.8;
+    }
+    #overlay p {
+      font-size: 7px;
+      color: #5a3e1b;
+      line-height: 2.2;
+    }
+    #score-display {
+      font-size: 13px;
+      color: #c0392b;
+    }
+    #hiscore-display {
+      font-size: 8px;
+      color: #5a3e1b;
+    }
+    #btn {
+      padding: 10px 22px;
+      background: #e74c3c;
+      border: 3px solid #5a3e1b;
+      box-shadow: 3px 3px 0 #5a3e1b;
+      color: #fff;
+      font-family: 'Press Start 2P', monospace;
+      font-size: 9px;
+      cursor: pointer;
+      letter-spacing: 1px;
+      transition: transform 0.1s;
+    }
+    #btn:active { transform: translate(2px,2px); box-shadow: 1px 1px 0 #5a3e1b; }
+    #btn:hover { background: #c0392b; }
+  </style>
+</head>
+<body>
+<div id="game-wrapper">
+  <canvas id="c" width="360" height="640"></canvas>
+  <div id="overlay">
+    <div id="overlay-box">
+      <h1>🇺🇸 FLAPPY<br>DONALD</h1>
+      <p>TAP or SPACE to flap<br>Avoid the pipes!</p>
+      <div id="score-display" style="display:none"></div>
+      <div id="hiscore-display"></div>
+      <button id="btn">PLAY!</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx    = canvas.getContext('2d');
+const overlay       = document.getElementById('overlay');
+const overlayTitle  = overlay.querySelector('h1');
+const overlayMsg    = overlay.querySelector('p');
+const scoreDisplay  = document.getElementById('score-display');
+const hiscoreDisplay= document.getElementById('hiscore-display');
+const btn           = document.getElementById('btn');
+
+const W = 360, H = 640;
+
+// ── CONFIG ───────────────────────────────────────────────────
+const GRAVITY        = 0.42;
+const FLAP_STRENGTH  = -8.2;
+const PIPE_W         = 62;
+const PIPE_GAP       = 150;
+const PIPE_SPEED_BASE= 2.4;
+const PIPE_INTERVAL  = 200; // frames
+const GROUND_H       = 80;
+const SKY_H          = H - GROUND_H;
+
+// ── STATE ─────────────────────────────────────────────────────
+let bird, pipes, score, hiscore=0, frame, gameState='idle', pipeSpeed;
+let bgOffset = 0, groundOffset = 0;
+
+// Pixel art cloud positions
+const clouds = [
+  {x:40,  y:60,  w:80, h:40},
+  {x:180, y:40,  w:100,h:45},
+  {x:290, y:75,  w:70, h:35},
+  {x:110, y:100, w:60, h:30},
+];
+
+function initBird() {
+  bird = { x:80, y:H/2-20, vy:0, angle:0, flapAnim:0 };
+}
+
+function spawnPipe() {
+  const minTop = 80, maxTop = SKY_H - PIPE_GAP - 80;
+  const topH = Math.random()*(maxTop-minTop)+minTop;
+  pipes.push({ x: W+10, topH, scored:false });
+}
+
+// ── DRAW BACKGROUND ───────────────────────────────────────────
+function drawBG() {
+  // Sky
+  ctx.fillStyle = '#4ec0ca';
+  ctx.fillRect(0, 0, W, SKY_H);
+
+  // Clouds (pixel-ish rounded rects)
+  for (const cl of clouds) {
+    const cx = ((cl.x - bgOffset * 0.3) % (W + 120) + W + 120) % (W + 120) - 60;
+    drawCloud(cx, cl.y, cl.w, cl.h);
+  }
+}
+
+function drawCloud(x, y, w, h) {
+  ctx.fillStyle = '#ffffff';
+  // Fluffy cloud using overlapping ellipses
+  ctx.beginPath();
+  ctx.ellipse(x + w*0.25, y + h*0.6, w*0.28, h*0.5, 0, 0, Math.PI*2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(x + w*0.5,  y + h*0.4, w*0.35, h*0.6, 0, 0, Math.PI*2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(x + w*0.75, y + h*0.6, w*0.28, h*0.5, 0, 0, Math.PI*2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(x + w*0.5,  y + h*0.65, w*0.42, h*0.45, 0, 0, Math.PI*2);
+  ctx.fill();
+}
+
+function drawGround() {
+  // Ground base
+  ctx.fillStyle = '#ded895';
+  ctx.fillRect(0, SKY_H, W, GROUND_H);
+
+  // Grass strip
+  ctx.fillStyle = '#5ab552';
+  ctx.fillRect(0, SKY_H, W, 18);
+
+  // Ground lines (scrolling)
+  ctx.fillStyle = '#c8b868';
+  const lineSpacing = 48;
+  for (let i = 0; i < W / lineSpacing + 2; i++) {
+    const lx = ((i * lineSpacing - groundOffset % lineSpacing) + lineSpacing) % (W + lineSpacing) - lineSpacing;
+    ctx.fillRect(lx, SKY_H + 24, 30, 5);
+  }
+
+  // Top border line
+  ctx.fillStyle = '#5a3e1b';
+  ctx.fillRect(0, SKY_H - 2, W, 3);
+}
+
+// ── DRAW PIPE ─────────────────────────────────────────────────
+function drawPipe(pipe) {
+  const x = pipe.x;
+  const topH = pipe.topH;
+  const botY = topH + PIPE_GAP;
+  const botH = SKY_H - botY;
+
+  const capH = 26, capExtra = 8;
+
+  // ── Top pipe ──
+  // Body
+  const tg = ctx.createLinearGradient(x, 0, x + PIPE_W, 0);
+  tg.addColorStop(0,   '#5aab3c');
+  tg.addColorStop(0.35,'#73d14e');
+  tg.addColorStop(0.65,'#5aab3c');
+  tg.addColorStop(1,   '#3d7a28');
+  ctx.fillStyle = tg;
+  ctx.fillRect(x, 0, PIPE_W, topH - capH);
+
+  // Highlight stripe
+  ctx.fillStyle = 'rgba(255,255,255,0.18)';
+  ctx.fillRect(x + 8, 0, 10, topH - capH);
+
+  // Cap
+  const tcg = ctx.createLinearGradient(x - capExtra, 0, x + PIPE_W + capExtra, 0);
+  tcg.addColorStop(0,   '#4e9a34');
+  tcg.addColorStop(0.35,'#6dc944');
+  tcg.addColorStop(0.65,'#4e9a34');
+  tcg.addColorStop(1,   '#336622');
+  ctx.fillStyle = tcg;
+  ctx.fillRect(x - capExtra, topH - capH, PIPE_W + capExtra*2, capH);
+
+  // Cap highlight
+  ctx.fillStyle = 'rgba(255,255,255,0.2)';
+  ctx.fillRect(x - capExtra + 6, topH - capH + 4, 12, capH - 8);
+
+  // Outlines
+  ctx.strokeStyle = '#2d5a1b';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(x, 0, PIPE_W, topH - capH);
+  ctx.strokeRect(x - capExtra, topH - capH, PIPE_W + capExtra*2, capH);
+
+  // ── Bottom pipe ──
+  ctx.fillStyle = tg;
+  ctx.fillRect(x, botY + capH, PIPE_W, botH - capH);
+
+  ctx.fillStyle = 'rgba(255,255,255,0.18)';
+  ctx.fillRect(x + 8, botY + capH, 10, botH - capH);
+
+  ctx.fillStyle = tcg;
+  ctx.fillRect(x - capExtra, botY, PIPE_W + capExtra*2, capH);
+
+  ctx.fillStyle = 'rgba(255,255,255,0.2)';
+  ctx.fillRect(x - capExtra + 6, botY + 4, 12, capH - 8);
+
+  ctx.strokeStyle = '#2d5a1b';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(x, botY + capH, PIPE_W, botH - capH);
+  ctx.strokeRect(x - capExtra, botY, PIPE_W + capExtra*2, capH);
+}
+
+// ── DRAW DONALD CHARACTER ─────────────────────────────────────
+// A cartoon caricature: round face, big golden pompadour, red tie, suit
+function drawDonald() {
+  ctx.save();
+  ctx.translate(bird.x, bird.y);
+
+  // Smooth tilt
+  const target = Math.min(Math.max(bird.vy * 3.2, -25), 75);
+  bird.angle += (target - bird.angle) * 0.16;
+  ctx.rotate(bird.angle * Math.PI / 180);
+
+  const R = 18; // face radius
+
+  // ── SUIT BODY (behind face) ──
+  // Jacket (dark navy)
+  ctx.fillStyle = '#1a2550';
+  ctx.beginPath();
+  ctx.ellipse(0, R + 10, 16, 14, 0, 0, Math.PI*2);
+  ctx.fill();
+
+  // White shirt
+  ctx.fillStyle = '#f0f0f0';
+  ctx.beginPath();
+  ctx.moveTo(-5, R + 2);
+  ctx.lineTo(5, R + 2);
+  ctx.lineTo(3, R + 20);
+  ctx.lineTo(-3, R + 20);
+  ctx.closePath();
+  ctx.fill();
+
+  // Red tie
+  ctx.fillStyle = '#cc0000';
+  ctx.beginPath();
+  ctx.moveTo(-3, R + 4);
+  ctx.lineTo(3, R + 4);
+  ctx.lineTo(5, R + 22);
+  ctx.lineTo(0, R + 26);
+  ctx.lineTo(-5, R + 22);
+  ctx.closePath();
+  ctx.fill();
+  // Tie knot
+  ctx.fillStyle = '#aa0000';
+  ctx.beginPath();
+  ctx.ellipse(0, R + 5, 3, 4, 0, 0, Math.PI*2);
+  ctx.fill();
+  // Tie stripe detail
+  ctx.strokeStyle = '#ff3333';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(1, R + 8);
+  ctx.lineTo(3, R + 18);
+  ctx.stroke();
+
+  // Lapels
+  ctx.fillStyle = '#1a2550';
+  // Left lapel
+  ctx.beginPath();
+  ctx.moveTo(-5, R + 2);
+  ctx.lineTo(-14, R + 6);
+  ctx.lineTo(-8, R + 18);
+  ctx.lineTo(-3, R + 14);
+  ctx.closePath();
+  ctx.fill();
+  // Right lapel
+  ctx.beginPath();
+  ctx.moveTo(5, R + 2);
+  ctx.lineTo(14, R + 6);
+  ctx.lineTo(8, R + 18);
+  ctx.lineTo(3, R + 14);
+  ctx.closePath();
+  ctx.fill();
+
+  // ── NECK ──
+  ctx.fillStyle = '#f5c48a';
+  ctx.fillRect(-6, R - 2, 12, 10);
+
+  // ── FACE ──
+  // Face shadow / base
+  ctx.beginPath();
+  ctx.ellipse(0, 0, R, R * 0.95, 0, 0, Math.PI*2);
+  const faceGrad = ctx.createRadialGradient(-4, -4, 2, 0, 0, R);
+  faceGrad.addColorStop(0, '#f8d09a');
+  faceGrad.addColorStop(0.6,'#f0a060');
+  faceGrad.addColorStop(1,  '#d07830');
+  ctx.fillStyle = faceGrad;
+  ctx.fill();
+  ctx.strokeStyle = '#c06020';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Cheeks (rosy)
+  ctx.fillStyle = 'rgba(220,100,60,0.3)';
+  ctx.beginPath();
+  ctx.ellipse(-12, 5, 7, 5, -0.2, 0, Math.PI*2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(12, 5, 7, 5, 0.2, 0, Math.PI*2);
+  ctx.fill();
+
+  // ── EYES ──
+  // Left eye
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.ellipse(-7, -4, 6, 5, 0, 0, Math.PI*2);
+  ctx.fill();
+  ctx.strokeStyle = '#555';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = '#3355aa';
+  ctx.beginPath();
+  ctx.arc(-6.5, -3.5, 3.2, 0, Math.PI*2);
+  ctx.fill();
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  ctx.arc(-6, -3, 2, 0, Math.PI*2);
+  ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.arc(-5.2, -4, 0.9, 0, Math.PI*2);
+  ctx.fill();
+
+  // Right eye
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.ellipse(7, -4, 6, 5, 0, 0, Math.PI*2);
+  ctx.fill();
+  ctx.strokeStyle = '#555';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = '#3355aa';
+  ctx.beginPath();
+  ctx.arc(7.5, -3.5, 3.2, 0, Math.PI*2);
+  ctx.fill();
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  ctx.arc(8, -3, 2, 0, Math.PI*2);
+  ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.arc(8.8, -4, 0.9, 0, Math.PI*2);
+  ctx.fill();
+
+  // Eyebrows (thick, furrowed)
+  ctx.strokeStyle = '#8b5e2a';
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-13, -10);
+  ctx.quadraticCurveTo(-7, -13, -2, -11);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(13, -10);
+  ctx.quadraticCurveTo(7, -13, 2, -11);
+  ctx.stroke();
+
+  // ── NOSE ──
+  ctx.fillStyle = '#e08050';
+  ctx.beginPath();
+  ctx.ellipse(0, 2, 5, 7, 0, 0, Math.PI*2);
+  ctx.fill();
+  ctx.strokeStyle = '#c06030';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  // Nostrils
+  ctx.fillStyle = '#c05030';
+  ctx.beginPath();
+  ctx.ellipse(-3, 6, 2, 1.5, -0.3, 0, Math.PI*2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(3, 6, 2, 1.5, 0.3, 0, Math.PI*2);
+  ctx.fill();
+
+  // ── MOUTH ──
+  ctx.strokeStyle = '#a04020';
+  ctx.lineWidth = 2;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  // Slightly pouty / pursed mouth
+  ctx.moveTo(-8, 11);
+  ctx.quadraticCurveTo(0, 9, 8, 11);
+  ctx.stroke();
+  // Lower lip
+  ctx.fillStyle = '#d07050';
+  ctx.beginPath();
+  ctx.ellipse(0, 12.5, 6, 2.5, 0, 0, Math.PI*2);
+  ctx.fill();
+
+  // ── HAIR / POMPADOUR ──
+  // The iconic golden swoosh
+  // Back of hair
+  ctx.fillStyle = '#c8a020';
+  ctx.beginPath();
+  ctx.ellipse(0, -R - 4, R * 0.95, R * 0.55, 0, 0, Math.PI*2);
+  ctx.fill();
+
+  // Main pompadour swoop
+  const hairGrad = ctx.createLinearGradient(-R, -R*1.5, R, -R*0.5);
+  hairGrad.addColorStop(0,   '#ffe066');
+  hairGrad.addColorStop(0.3, '#f0c030');
+  hairGrad.addColorStop(0.7, '#d4a020');
+  hairGrad.addColorStop(1,   '#b88010');
+  ctx.fillStyle = hairGrad;
+  ctx.beginPath();
+  ctx.moveTo(-R + 2, -R * 0.4);
+  ctx.quadraticCurveTo(-R * 1.1, -R * 1.6, -R * 0.3, -R * 1.85);
+  ctx.quadraticCurveTo(R * 0.6, -R * 2.1, R * 1.0, -R * 1.4);
+  ctx.quadraticCurveTo(R * 1.1, -R * 0.9, R * 0.7, -R * 0.5);
+  ctx.quadraticCurveTo(R * 0.3, -R * 0.3, -R + 2, -R * 0.4);
+  ctx.closePath();
+  ctx.fill();
+
+  // Hair highlight
+  ctx.fillStyle = 'rgba(255,255,200,0.35)';
+  ctx.beginPath();
+  ctx.moveTo(-R * 0.5, -R * 0.7);
+  ctx.quadraticCurveTo(-R * 0.6, -R * 1.5, 0, -R * 1.7);
+  ctx.quadraticCurveTo(R * 0.3, -R * 1.5, R * 0.2, -R * 0.9);
+  ctx.quadraticCurveTo(-R * 0.1, -R * 0.6, -R * 0.5, -R * 0.7);
+  ctx.closePath();
+  ctx.fill();
+
+  // Hair lines for texture
+  ctx.strokeStyle = '#b88010';
+  ctx.lineWidth = 1;
+  ctx.globalAlpha = 0.4;
+  for (let i = 0; i < 5; i++) {
+    ctx.beginPath();
+    ctx.moveTo(-R * 0.7 + i * 6, -R * 0.6);
+    ctx.quadraticCurveTo(-R * 0.4 + i * 5, -R * 1.4, R * 0.2 + i * 4, -R * 1.2);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
+  // Outline on pompadour
+  ctx.strokeStyle = '#8a6000';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(-R + 2, -R * 0.4);
+  ctx.quadraticCurveTo(-R * 1.1, -R * 1.6, -R * 0.3, -R * 1.85);
+  ctx.quadraticCurveTo(R * 0.6, -R * 2.1, R * 1.0, -R * 1.4);
+  ctx.quadraticCurveTo(R * 1.1, -R * 0.9, R * 0.7, -R * 0.5);
+  ctx.stroke();
+
+  // Side hair (temples)
+  ctx.fillStyle = '#d4a020';
+  ctx.beginPath();
+  ctx.ellipse(-R + 2, 2, 5, 10, 0.1, 0, Math.PI*2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(R - 2, 2, 5, 10, -0.1, 0, Math.PI*2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+// ── SCORE ON SCREEN ───────────────────────────────────────────
+function drawScore() {
+  ctx.font = 'bold 32px "Press Start 2P"';
+  ctx.textAlign = 'center';
+  // Shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.4)';
+  ctx.fillText(score, W/2 + 2, 58);
+  // White text
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(score, W/2, 56);
+}
+
+// ── COLLISION ─────────────────────────────────────────────────
+function checkCollision() {
+  const bx = bird.x, by = bird.y, br = 15;
+  if (by + br >= SKY_H || by - br <= 0) return true;
+  for (const p of pipes) {
+    if (bx + br > p.x + 5 && bx - br < p.x + PIPE_W - 5) {
+      if (by - br < p.topH || by + br > p.topH + PIPE_GAP) return true;
+    }
+  }
+  return false;
+}
+
+// ── LOOP ──────────────────────────────────────────────────────
+function loop() {
+  frame++;
+
+  if (gameState === 'playing') {
+    bgOffset     += pipeSpeed * 0.5;
+    groundOffset += pipeSpeed * 1.5;
+  }
+
+  ctx.clearRect(0, 0, W, H);
+  drawBG();
+
+  if (gameState === 'playing') {
+    bird.vy += GRAVITY;
+    bird.y  += bird.vy;
+
+    if (frame % PIPE_INTERVAL === 0) spawnPipe();
+
+    for (const p of pipes) {
+      p.x -= pipeSpeed;
+      if (!p.scored && p.x + PIPE_W < bird.x) {
+        p.scored = true;
+        score++;
+        if (score > hiscore) hiscore = score;
+        pipeSpeed = PIPE_SPEED_BASE + score * 0.06;
+      }
+    }
+    pipes = pipes.filter(p => p.x + PIPE_W > -20);
+
+    if (checkCollision()) {
+      gameState = 'dead';
+      showDead();
+    }
+  }
+
+  for (const p of pipes) drawPipe(p);
+  drawGround();
+  if (gameState !== 'idle') drawDonald();
+  if (gameState === 'playing') drawScore();
+
+  requestAnimationFrame(loop);
+}
+
+// ── UI ────────────────────────────────────────────────────────
+function showDead() {
+  overlayTitle.innerHTML = score >= 10 ? '🏆 HUGE WIN!' : '😢 WRONG!';
+  overlayMsg.textContent = score >= 10 ? 'Nobody flaps better, believe me!' : 'Very bad. SAD!';
+  overlayMsg.style.display = 'block';
+  scoreDisplay.style.display = 'block';
+  scoreDisplay.textContent   = 'SCORE: ' + score;
+  hiscoreDisplay.textContent = 'BEST:  ' + hiscore;
+  btn.textContent = 'PLAY AGAIN';
+  overlay.classList.remove('hidden');
+}
+
+function startGame() {
+  initBird();
+  pipes = [];
+  score = 0;
+  frame = 0;
+  pipeSpeed = PIPE_SPEED_BASE;
+  gameState = 'playing';
+  overlay.classList.add('hidden');
+  setTimeout(spawnPipe, 800);
+}
+
+// ── INPUT ─────────────────────────────────────────────────────
+function flap() {
+  if (gameState === 'playing') {
+    bird.vy = FLAP_STRENGTH;
+  }
+}
+
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space' || e.code === 'ArrowUp') { e.preventDefault(); flap(); }
+});
+canvas.addEventListener('click',      flap);
+canvas.addEventListener('touchstart', e => { e.preventDefault(); flap(); }, { passive: false });
+btn.addEventListener('click', startGame);
+
+// ── INIT ──────────────────────────────────────────────────────
+initBird();
+frame = 0; pipes = []; score = 0;
+pipeSpeed = PIPE_SPEED_BASE;
+scoreDisplay.style.display = 'none';
+overlayTitle.innerHTML = '🇺🇸 FLAPPY<br>DONALD';
+overlayMsg.style.display = 'block';
+overlayMsg.textContent = 'TAP or SPACE to flap\nAvoid the pipes!';
+btn.textContent = 'PLAY!';
+hiscoreDisplay.textContent = '';
+loop();
+</script>
+</body>
+</html>
